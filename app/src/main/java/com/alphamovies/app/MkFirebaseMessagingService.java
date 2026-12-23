@@ -53,7 +53,7 @@ public class MkFirebaseMessagingService extends FirebaseMessagingService {
             }
         }
 
-        showNotification(title, body, url, imageUrl);
+        if (AppRoute.movieAlert(title, body, url)) showNotification(title, body, url, imageUrl);
     }
 
     private String value(Map<String, String> data, String key, String fallback) {

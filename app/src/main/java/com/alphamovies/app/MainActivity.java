@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.Manifest;
-import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -18,7 +17,6 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
@@ -30,10 +28,11 @@ import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
-import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import java.io.ByteArrayInputStream;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -50,7 +49,6 @@ import java.util.Locale;
 
 public class MainActivity extends Activity {
     private static final String TAG = "AlphaMoviesMain";
-    private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
     private static final int REQ_POST_NOTIFICATIONS = 701;
     private static final String NOTIFICATION_CHANNEL_ID = "movie_updates";
     private static final int EDGE_SWIPE_WIDTH_DP = 56;
@@ -67,7 +65,6 @@ public class MainActivity extends Activity {
     private FrameLayout customViewContainer;
     private AlphaWebChromeClient alphaWebChromeClient;
 
-    private ValueCallback<Uri[]> filePathCallback;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean firstPageLoaded = false;
@@ -159,13 +156,13 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setAllowFileAccess(true);
-        settings.setAllowContentAccess(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
         settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
         String userAgent = settings.getUserAgentString();
@@ -270,7 +267,7 @@ public class MainActivity extends Activity {
         if (!firstPageLoaded) {
             showSplash(0);
         }
-        String safeUrl = isHttpUrl(url) ? url.trim() : AppConfig.WEBSITE_URL;
+        String safeUrl = AppRoute.page(url) ? url : AppConfig.WEBSITE_URL;
         webView.loadUrl(safeUrl);
     }
 
@@ -284,7 +281,7 @@ public class MainActivity extends Activity {
         showRefreshIndicator();
         webView.clearCache(true);
         String currentUrl = webView.getUrl();
-        if (currentUrl == null || currentUrl.trim().isEmpty()) {
+        if (!AppRoute.page(currentUrl)) {
             webView.loadUrl(AppConfig.WEBSITE_URL);
         } else {
             webView.reload();
@@ -295,24 +292,10 @@ public class MainActivity extends Activity {
         if (intent == null) return null;
         for (String key : new String[]{"url", "open_url", "click_url", "deeplink", "link"}) {
             String url = intent.getStringExtra(key);
-            if (isMovieSiteUrl(url)) return url.trim();
+            if (AppRoute.page(url)) return url;
         }
         String url = intent.getDataString();
-        return isMovieSiteUrl(url) ? url.trim() : null;
-    }
-
-    private boolean isMovieSiteUrl(String url) {
-        if (!isHttpUrl(url)) return false;
-        String host = Uri.parse(url.trim()).getHost();
-        String siteHost = Uri.parse(AppConfig.WEBSITE_URL).getHost();
-        return siteHost != null && (siteHost.equalsIgnoreCase(host)
-                || ("www." + siteHost).equalsIgnoreCase(host));
-    }
-
-    private boolean isHttpUrl(String url) {
-        if (url == null) return false;
-        String trimmed = url.trim().toLowerCase();
-        return trimmed.startsWith("https://") || trimmed.startsWith("http://");
+        return AppRoute.page(url) ? url : null;
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -408,31 +391,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean openWithExternalApp(String url) {
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            startActivity(intent);
-            return true;
-        } catch (ActivityNotFoundException ignored) {
-            return true;
-        }
-    }
-
-    private boolean shouldOpenExternally(String url) {
-        if (url == null) return false;
-        String lowerUrl = url.toLowerCase();
-        return lowerUrl.startsWith("tel:")
-                || lowerUrl.startsWith("mailto:")
-                || lowerUrl.startsWith("sms:")
-                || lowerUrl.startsWith("whatsapp:")
-                || lowerUrl.startsWith("intent:")
-                || lowerUrl.startsWith("market:");
-    }
-
     private class AlphaDownloadBridge {
         @JavascriptInterface
         public void startMovieDownload(final String url, final String movieTitle) {
-            if (url == null || url.trim().isEmpty()) return;
+            if (!AppRoute.download(url)) return;
             runOnUiThread(() -> startDownload(
                     url,
                     webView != null ? webView.getSettings().getUserAgentString() : "AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME,
@@ -480,62 +442,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean isMovieDownloadUrl(Uri uri) {
-        if (uri == null) return false;
-        String url = uri.toString().toLowerCase(Locale.US);
-        return url.contains("download")
-                || url.contains("response-content-disposition=")
-                || url.contains("mk_download_link")
-                || url.contains("mkmc_download_movie")
-                || url.contains("action=mkmc_download_movie");
-    }
-
-    private boolean isLikelyMovieFileUrl(Uri uri) {
-        if (uri == null) return false;
-        String url = uri.toString().toLowerCase(Locale.US);
-        String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.US);
-        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
-
-        boolean movieExtension = path.endsWith(".mp4")
-                || path.endsWith(".mkv")
-                || path.endsWith(".avi")
-                || path.endsWith(".mov")
-                || path.endsWith(".webm")
-                || path.endsWith(".m4v")
-                || path.endsWith(".3gp");
-
-        boolean storageHost = host.contains("r2.dev")
-                || host.contains("r2.cloudflarestorage.com")
-                || host.contains("cloudflare")
-                || host.contains("cdn")
-                || host.contains("storage")
-                || host.contains("amazonaws.com");
-
-        return movieExtension || (storageHost && (url.contains(".mp4") || url.contains(".mkv") || url.contains(".webm") || url.contains("download")));
-    }
-
     private boolean handleUrl(Uri uri) {
-        if (uri == null) return false;
-        String scheme = uri.getScheme();
-        if (scheme == null) return false;
-
-        if ("http".equals(scheme) || "https".equals(scheme)) {
-            if (isMovieDownloadUrl(uri) || isLikelyMovieFileUrl(uri)) {
-                startDownloadWithPageTitle(
-                        uri.toString(),
-                        webView != null ? webView.getSettings().getUserAgentString() : "AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME,
-                        "attachment",
-                        guessMimeTypeFromUrl(uri.toString())
-                );
-                return true;
-            }
-            return false;
+        String url = uri.toString();
+        if (AppRoute.download(url)) {
+            startDownloadWithPageTitle(url, webView.getSettings().getUserAgentString(),
+                    "attachment", guessMimeTypeFromUrl(url));
+            return true;
         }
-
-        if (shouldOpenExternally(uri.toString())) {
-            return openWithExternalApp(uri.toString());
-        }
-        return false;
+        return !AppRoute.page(url);
     }
 
     private String guessMimeTypeFromUrl(String url) {
@@ -620,23 +534,14 @@ public class MainActivity extends Activity {
 
     private void startDownload(String url, String userAgent, String contentDisposition, String mimeType, String movieTitle) {
         try {
-            if (url == null || url.trim().isEmpty()) {
-                Toast.makeText(this, "Download link is empty", Toast.LENGTH_SHORT).show();
-                return;
-            }
+            if (!AppRoute.download(url)) return;
 
             String safeMimeType = (mimeType == null || mimeType.trim().isEmpty()) ? guessMimeTypeFromUrl(url) : mimeType;
             if (safeMimeType == null || safeMimeType.trim().isEmpty()) safeMimeType = "application/octet-stream";
 
             String filename = withMovieTitle(cleanDownloadFilename(url, contentDisposition, safeMimeType), movieTitle);
-            String cookies = CookieManager.getInstance().getCookie(url);
-            if (cookies == null) {
-                cookies = CookieManager.getInstance().getCookie(AppConfig.WEBSITE_URL);
-            }
-            if (cookies != null && !cookies.trim().isEmpty()) {
-                // Passed to the foreground service so protected subscriber links
-                // continue to work outside the WebView process.
-            }
+            // Only the first-party download endpoint receives session credentials.
+            String cookies = AppRoute.site(url) ? CookieManager.getInstance().getCookie(url) : null;
 
             Intent serviceIntent = MovieDownloadService.newDownloadIntent(
                     this,
@@ -666,22 +571,51 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                Uri uri = request.getUrl();
-                if (request.isForMainFrame()) {
-                    return handleUrl(uri);
-                }
+            return request.isForMainFrame() ? handleUrl(request.getUrl())
+                    : !AppRoute.page(request.getUrl().toString());
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            String url = request.getUrl().toString();
+            // WebView does not call shouldOverrideUrlLoading for form POSTs.
+            if (AppRoute.blocked(url) || (request.isForMainFrame() && !AppRoute.site(url))) {
+                return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", null,
+                        new ByteArrayInputStream(new byte[0]));
             }
-            return false;
+            return null; // Includes signed video range requests, posters and player assets.
+        }
+
+        private int navigation;
+
+        @Override
+        public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+            super.onPageStarted(view, url, icon);
+            navigation++;
+            view.setVisibility(View.INVISIBLE);
         }
 
         @Override
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
-            CookieManager.getInstance().flush();
-            injectDownloadClickInterceptor(view);
-            hideRefreshIndicator();
-            hideSplashWhenReady();
+            if (!url.equals(view.getUrl())) return;
+            int current = navigation;
+            // Never present the browser version on a cache hit or a plugin outage.
+            view.evaluateJavascript(
+                    "!!document.head.querySelector('meta[name=alpha-android][content=viewing-only-v1]')",
+                    ready -> {
+                        if (current != navigation || !url.equals(view.getUrl())) return;
+                        if (!AppRoute.page(url) || !"true".equals(ready)) {
+                            showOffline();
+                            return;
+                        }
+                        CookieManager.getInstance().flush();
+                        injectDownloadClickInterceptor(view);
+                        offlineLayout.setVisibility(View.GONE);
+                        view.setVisibility(View.VISIBLE);
+                        hideRefreshIndicator();
+                        hideSplashWhenReady();
+                    });
         }
 
         @Override
@@ -719,32 +653,6 @@ public class MainActivity extends Activity {
             if (!firstPageLoaded && splashLayout.getVisibility() == View.VISIBLE) {
                 updateSplashProgress(newProgress);
             }
-        }
-
-        @Override
-        public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
-            if (MainActivity.this.filePathCallback != null) {
-                MainActivity.this.filePathCallback.onReceiveValue(null);
-            }
-            MainActivity.this.filePathCallback = filePathCallback;
-
-            Intent intent;
-            try {
-                intent = fileChooserParams.createIntent();
-            } catch (Exception e) {
-                intent = new Intent(Intent.ACTION_GET_CONTENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-            }
-
-            try {
-                startActivityForResult(intent, FILE_CHOOSER_REQUEST_CODE);
-            } catch (ActivityNotFoundException e) {
-                MainActivity.this.filePathCallback = null;
-                Toast.makeText(MainActivity.this, "No file picker found", Toast.LENGTH_SHORT).show();
-                return false;
-            }
-            return true;
         }
 
         @Override
@@ -801,17 +709,6 @@ public class MainActivity extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setVideoCutoutMode(false);
         setRequestedOrientation(originalOrientation);
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
-            if (filePathCallback == null) return;
-            Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
-            filePathCallback.onReceiveValue(results);
-            filePathCallback = null;
-        }
     }
 
     @Override

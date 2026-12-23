@@ -226,17 +226,36 @@ public class MovieDownloadService extends Service {
     }
 
     private HttpURLConnection openConnection(long resumeAt) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(downloadUrl).openConnection();
-        connection.setConnectTimeout(30_000);
-        connection.setReadTimeout(30_000);
-        connection.setInstanceFollowRedirects(true);
-        connection.setRequestProperty("User-Agent", userAgent.isEmpty() ? "AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME : userAgent);
-        connection.setRequestProperty("Accept", "video/*,application/octet-stream,*/*");
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        if (!cookies.isEmpty()) connection.setRequestProperty("Cookie", cookies);
-        if (resumeAt > 0) connection.setRequestProperty("Range", "bytes=" + resumeAt + "-");
-        connection.connect();
-        return connection;
+        URL target = new URL(downloadUrl);
+        for (int hop = 0; hop <= 5; hop++) {
+            String url = target.toString();
+            if (!AppRoute.download(url)) throw new IllegalStateException("Invalid video destination");
+            HttpURLConnection connection = (HttpURLConnection) target.openConnection();
+            connection.setConnectTimeout(30_000);
+            connection.setReadTimeout(30_000);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("User-Agent", userAgent.isEmpty() ? "AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME : userAgent);
+            connection.setRequestProperty("Accept", "video/*,application/octet-stream,*/*");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (!cookies.isEmpty() && target.getHost().equalsIgnoreCase(new URL(downloadUrl).getHost())
+                    && AppRoute.site(url)) connection.setRequestProperty("Cookie", cookies);
+            if (resumeAt > 0) connection.setRequestProperty("Range", "bytes=" + resumeAt + "-");
+            int status = connection.getResponseCode();
+            if (status >= 300 && status < 400) {
+                String location = connection.getHeaderField("Location");
+                connection.disconnect();
+                if (location == null) throw new IllegalStateException("Missing video redirect");
+                target = new URL(target, location);
+                continue;
+            }
+            String type = connection.getContentType();
+            if (type != null && (type.startsWith("text/") || type.startsWith("application/json"))) {
+                connection.disconnect();
+                throw new IllegalStateException("Expected a video file");
+            }
+            return connection;
+        }
+        throw new IllegalStateException("Too many video redirects");
     }
 
     private void ensureDestination() throws Exception {
