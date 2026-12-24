@@ -1,8 +1,13 @@
-# Alpha Movies Play Store Release Build
+# Alpha Movies 1.0.16 (17) distribution builds
 
 App name: Alpha Movies  
 Package name: com.alphamovies.app  
 Website URL: https://alphamovies.com.ng/
+
+The direct APK and direct AAB use the site's checkout, plans and bank transfer
+confirmation. Distribute these outside Google Play. The Play AAB is viewing-only
+and requires the Alpha Android WordPress companion. Keep shared page caches
+disabled for app requests. Neither edition initiates Google Play purchases.
 
 ## GitHub Secrets to Add
 
@@ -28,11 +33,14 @@ After adding the secrets:
 1. Push the project to GitHub.
 2. Open the repository on GitHub.
 3. Go to Actions.
-4. Open Build Play Store Release.
+4. Open Build signed Alpha Movies releases.
 5. Click Run workflow.
-6. Download the artifact named alpha-movies-playstore-aab.
+6. Select the artifact for the intended channel:
+   - alpha-movies-direct-apk: signed installer for direct distribution.
+   - alpha-movies-direct-aab: bundle for non-Play distribution.
+   - alpha-movies-playstore-aab: viewing-only Google Play bundle.
 
-Upload the .aab file to Google Play Console.
+Only use the viewing-only bundle for Google Play. The workflow does not publish a release.
 
 ## Important
 

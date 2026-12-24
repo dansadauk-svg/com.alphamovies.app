@@ -234,7 +234,7 @@ public class MovieDownloadService extends Service {
             connection.setConnectTimeout(30_000);
             connection.setReadTimeout(30_000);
             connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("User-Agent", userAgent.isEmpty() ? "AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME : userAgent);
+            connection.setRequestProperty("User-Agent", userAgent.isEmpty() ? Distribution.AGENT + BuildConfig.VERSION_NAME : userAgent);
             connection.setRequestProperty("Accept", "video/*,application/octet-stream,*/*");
             connection.setRequestProperty("Accept-Encoding", "identity");
             if (!cookies.isEmpty() && target.getHost().equalsIgnoreCase(new URL(downloadUrl).getHost())

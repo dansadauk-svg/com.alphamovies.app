@@ -56,7 +56,32 @@ final class AppRoute {
     }
 
     static boolean page(String url) {
+        return site(url) && (!Distribution.VIEWING_ONLY || !blocked(url));
+    }
+
+    // Notifications and outside intents cannot start a payment or a callback.
+    static boolean launch(String url) {
         return site(url) && !blocked(url);
+    }
+
+    static boolean gateway(String url) {
+        if (Distribution.VIEWING_ONLY) return false;
+        URI uri = parse(url);
+        if (uri == null) return false;
+        String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+        return host.equals("flutterwave.com") || host.endsWith(".flutterwave.com")
+                || host.equals("paystack.com") || host.endsWith(".paystack.com")
+                || host.equals("paystack.co") || host.endsWith(".paystack.co");
+    }
+
+    // Never load another site's checkout as the Alpha WebView's top-level document.
+    static boolean external(String url) {
+        return !Distribution.VIEWING_ONLY && parse(url) != null && !site(url) && !download(url);
+    }
+
+    static boolean allowRequest(String url, boolean mainFrame) {
+        if (mainFrame) return page(url);
+        return !Distribution.VIEWING_ONLY || !blocked(url);
     }
 
     static boolean download(String url) {
@@ -69,7 +94,7 @@ final class AppRoute {
     }
 
     static boolean movieAlert(String title, String body, String url) {
-        return (url == null || url.trim().isEmpty() || page(url.trim()))
+        return (url == null || url.trim().isEmpty() || launch(url.trim()))
                 && !PROMOTION.matcher(title + " " + body).find();
     }
 }

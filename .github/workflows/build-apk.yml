@@ -37,10 +37,11 @@ jobs:
           gradle-version: 8.10.2
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDirectDebug --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alpha-movies-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: alpha-movies-direct-debug-apk
+          path: app/build/outputs/apk/direct/debug/*.apk
+          if-no-files-found: error

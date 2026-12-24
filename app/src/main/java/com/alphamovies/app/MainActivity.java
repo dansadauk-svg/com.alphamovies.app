@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.Manifest;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -68,6 +69,7 @@ public class MainActivity extends Activity {
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean firstPageLoaded = false;
+    private boolean returningFromCheckout;
     private long lastBackPressedTime = 0;
     private float gestureStartX = 0f;
     private float gestureStartY = 0f;
@@ -110,6 +112,7 @@ public class MainActivity extends Activity {
         setIntent(intent);
         String launchUrl = getLaunchUrl(intent);
         if (launchUrl != null && webView != null) {
+            returningFromCheckout = false;
             loadUrl(launchUrl);
         }
     }
@@ -166,7 +169,7 @@ public class MainActivity extends Activity {
         }
 
         String userAgent = settings.getUserAgentString();
-        settings.setUserAgentString(userAgent + " AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME);
+        settings.setUserAgentString(userAgent + " " + Distribution.AGENT + BuildConfig.VERSION_NAME);
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -177,7 +180,10 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new AlphaWebViewClient());
         alphaWebChromeClient = new AlphaWebChromeClient();
         webView.setWebChromeClient(alphaWebChromeClient);
-        webView.addJavascriptInterface(new AlphaDownloadBridge(), "AlphaMoviesAndroidBridge");
+        // The direct edition can embed gateway frames. Never give those frames a Java interface.
+        if (Distribution.VIEWING_ONLY) {
+            webView.addJavascriptInterface(new AlphaDownloadBridge(), "AlphaMoviesAndroidBridge");
+        }
         webView.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
@@ -292,10 +298,10 @@ public class MainActivity extends Activity {
         if (intent == null) return null;
         for (String key : new String[]{"url", "open_url", "click_url", "deeplink", "link"}) {
             String url = intent.getStringExtra(key);
-            if (AppRoute.page(url)) return url;
+            if (AppRoute.launch(url)) return url;
         }
         String url = intent.getDataString();
-        return AppRoute.page(url) ? url : null;
+        return AppRoute.launch(url) ? url : null;
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -397,7 +403,7 @@ public class MainActivity extends Activity {
             if (!AppRoute.download(url)) return;
             runOnUiThread(() -> startDownload(
                     url,
-                    webView != null ? webView.getSettings().getUserAgentString() : "AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME,
+                    webView != null ? webView.getSettings().getUserAgentString() : Distribution.AGENT + BuildConfig.VERSION_NAME,
                     "attachment",
                     guessMimeTypeFromUrl(url),
                     movieTitle
@@ -421,7 +427,8 @@ public class MainActivity extends Activity {
                 + "|| c.indexOf('mkmc-theme-download-button')!==-1"
                 + "|| c.indexOf('mk-download-button')!==-1"
                 + "|| c.indexOf('download-movie-button')!==-1"
-                + "|| h.indexOf('download')!==-1"
+                + "|| /[?&](download|mkmc_download_movie|mk_download_link)=/.test(h)"
+                + "|| /\\/download(-movie)?([/?#]|$)/.test(a.pathname)"
                 + "|| h.indexOf('response-content-disposition=')!==-1;"
                 + "}"
                 + "document.addEventListener('click',function(e){"
@@ -432,7 +439,9 @@ public class MainActivity extends Activity {
                 + "e.preventDefault();e.stopPropagation();"
                 + "var title=a.getAttribute('data-movie-title')||a.getAttribute('data-title')||'';"
                 + "if(!title)title=" + movieTitleJavascript() + ";"
-                + "try{window.AlphaMoviesAndroidBridge.startMovieDownload(a.href,title);}catch(err){window.location.href=a.href;}"
+                + (Distribution.VIEWING_ONLY
+                        ? "try{window.AlphaMoviesAndroidBridge.startMovieDownload(a.href,title);}catch(err){window.location.href=a.href;}"
+                        : "window.location.href=a.href;")
                 + "},true);"
                 + "})();";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
@@ -444,6 +453,19 @@ public class MainActivity extends Activity {
 
     private boolean handleUrl(Uri uri) {
         String url = uri.toString();
+        if (AppRoute.external(url)) {
+            // Hosted checkout and wa.me are HTTPS handoffs. Only the destination
+            // URL is passed to Android; never copy the signed-in session to it.
+            try {
+                Intent open = new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE);
+                startActivity(open);
+                returningFromCheckout = AppRoute.gateway(url);
+            } catch (ActivityNotFoundException | SecurityException e) {
+                Toast.makeText(this, "Install a browser to open this link.", Toast.LENGTH_LONG).show();
+            }
+            hideRefreshIndicator();
+            return true;
+        }
         if (AppRoute.download(url)) {
             startDownloadWithPageTitle(url, webView.getSettings().getUserAgentString(),
                     "attachment", guessMimeTypeFromUrl(url));
@@ -548,7 +570,7 @@ public class MainActivity extends Activity {
                     url,
                     filename,
                     safeMimeType,
-                    userAgent != null ? userAgent : ("AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME),
+                    userAgent != null ? userAgent : (Distribution.AGENT + BuildConfig.VERSION_NAME),
                     cookies == null ? "" : cookies
             );
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -571,15 +593,16 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            String url = request.getUrl().toString();
             return request.isForMainFrame() ? handleUrl(request.getUrl())
-                    : !AppRoute.page(request.getUrl().toString());
+                    : !(AppRoute.page(url) || AppRoute.gateway(url));
         }
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             String url = request.getUrl().toString();
             // WebView does not call shouldOverrideUrlLoading for form POSTs.
-            if (AppRoute.blocked(url) || (request.isForMainFrame() && !AppRoute.site(url))) {
+            if (!AppRoute.allowRequest(url, request.isForMainFrame())) {
                 return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", null,
                         new ByteArrayInputStream(new byte[0]));
             }
@@ -592,7 +615,7 @@ public class MainActivity extends Activity {
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
             super.onPageStarted(view, url, icon);
             navigation++;
-            view.setVisibility(View.INVISIBLE);
+            if (Distribution.VIEWING_ONLY) view.setVisibility(View.INVISIBLE);
         }
 
         @Override
@@ -600,22 +623,30 @@ public class MainActivity extends Activity {
             super.onPageFinished(view, url);
             if (!url.equals(view.getUrl())) return;
             int current = navigation;
+            if (!Distribution.VIEWING_ONLY) {
+                displayPage(view, url, AppRoute.page(url));
+                return;
+            }
             // Never present the browser version on a cache hit or a plugin outage.
             view.evaluateJavascript(
                     "!!document.head.querySelector('meta[name=alpha-android][content=viewing-only-v1]')",
                     ready -> {
                         if (current != navigation || !url.equals(view.getUrl())) return;
-                        if (!AppRoute.page(url) || !"true".equals(ready)) {
-                            showOffline();
-                            return;
-                        }
-                        CookieManager.getInstance().flush();
-                        injectDownloadClickInterceptor(view);
-                        offlineLayout.setVisibility(View.GONE);
-                        view.setVisibility(View.VISIBLE);
-                        hideRefreshIndicator();
-                        hideSplashWhenReady();
+                        displayPage(view, url, "true".equals(ready));
                     });
+        }
+
+        private void displayPage(WebView view, String url, boolean ready) {
+            if (!ready || !AppRoute.page(url)) {
+                showOffline();
+                return;
+            }
+            CookieManager.getInstance().flush();
+            injectDownloadClickInterceptor(view);
+            offlineLayout.setVisibility(View.GONE);
+            view.setVisibility(View.VISIBLE);
+            hideRefreshIndicator();
+            hideSplashWhenReady();
         }
 
         @Override
@@ -776,6 +807,11 @@ public class MainActivity extends Activity {
         super.onResume();
         if (webView != null) {
             webView.onResume();
+            if (returningFromCheckout) {
+                returningFromCheckout = false;
+                // Re-read the server's status. Do not replay an order URL/POST or assume payment.
+                loadUrl(AppConfig.WEBSITE_URL + "account/");
+            }
         }
     }
 

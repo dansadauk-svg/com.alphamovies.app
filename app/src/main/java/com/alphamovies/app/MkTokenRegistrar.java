@@ -96,7 +96,7 @@ public final class MkTokenRegistrar {
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("User-Agent", "AlphaMoviesAndroid/" + BuildConfig.VERSION_NAME);
+            connection.setRequestProperty("User-Agent", Distribution.AGENT + BuildConfig.VERSION_NAME);
 
             OutputStream os = connection.getOutputStream();
             os.write(payload);
