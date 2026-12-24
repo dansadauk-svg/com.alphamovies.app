@@ -13,6 +13,8 @@ def shell(*args):
 def inspect_page():
     shell('uiautomator', 'dump', '/sdcard/alpha.xml')
     tree = ET.fromstring(shell('cat', '/sdcard/alpha.xml'))
+    packages = {n.get('package','') for n in tree.iter('node')}
+    print('Foreground packages:', sorted(packages), flush=True)
     nodes = [n for n in tree.iter('node') if n.get('package') == package]
     labels = ' '.join(n.get('text', '') + ' ' + n.get('content-desc', '') for n in nodes).lower()
     if 'unable to load alpha movies' in labels:
@@ -21,17 +23,20 @@ def inspect_page():
         raise RuntimeError('A site verification screen is visible in WebView')
     if any(n.get('resource-id', '').endswith(':id/splashLayout') for n in nodes):
         return 'splash'
-    if not any(n.get('class') == 'android.webkit.WebView' for n in nodes):
-        return 'waiting for the WebView'
     sections = [s for s in ['latest movies', 'featured on alpha movies', 'free movies',
                            'watch now', 'browse movies', 'most popular movies'] if s in labels]
     if len(sections) >= 2:
         print('PASS: signed direct app displayed: ' + ', '.join(sections))
         return 'loaded'
+    if not any(n.get('class') == 'android.webkit.WebView' for n in nodes):
+        return 'waiting for the WebView'
     return 'waiting for movie content'
 
 
-shell('am', 'start', '-W', '-n', package + '/.MainActivity')
+shell('input', 'keyevent', 'KEYCODE_WAKEUP')
+shell('wm', 'dismiss-keyguard')
+shell('logcat', '-c')
+print(shell('am', 'start', '-W', '-n', package + '/.MainActivity'), flush=True)
 deadline = time.monotonic() + 40
 while time.monotonic() < deadline:
     try:
@@ -40,6 +45,8 @@ while time.monotonic() < deadline:
         state = 'accessibility tree not ready'
     if state == 'loaded':
         break
+    if 'Process: ' + package in shell('logcat', '-b', 'crash', '-d'):
+        raise RuntimeError('Alpha Movies crashed during launch')
     print(state, flush=True)
     time.sleep(1)
 else:

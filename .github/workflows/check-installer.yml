@@ -1,0 +1,52 @@
+name: Check signed Alpha installer on Android
+on:
+  push:
+    branches: [ qa/alpha-launch-18 ]
+jobs:
+  check-startup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: alpha-movies-direct-apk
+          path: signed
+          github-token: ${{ github.token }}
+          run-id: 51628430152
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: 'false'
+      - name: Start a clean Android 15 device and check the signed app
+        run: |
+          set -eu
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager --install emulator "$image"
+          if [ ! -w /dev/kvm ]; then
+            sudo setfacl -m u:runner:rw /dev/kvm
+          fi
+          echo no | avdmanager create avd -n alpha18 -k "$image" -d pixel_5
+          "$ANDROID_HOME/emulator/emulator" -avd alpha18 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 180 adb wait-for-device
+          timeout 210 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell input keyevent 82
+          adb install -g signed/app-direct-release.apk
+          python3 checks/check_startup.py || {
+            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+            adb shell logcat -b crash -d | grep -E 'AndroidRuntime|FATAL EXCEPTION|com.alphamovies|^Caused by:' | tail -75
+            adb exec-out screencap -p > first-screen.png
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: alpha-launch-diagnostic
+          path: first-screen.png
+          retention-days: 1
