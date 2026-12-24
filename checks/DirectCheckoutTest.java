@@ -7,6 +7,8 @@ public final class DirectCheckoutTest {
 
     public static void main(String[] args) {
         String base = AppConfig.WEBSITE_URL;
+        check(AppRoute.frame("https://challenges.cloudflare.com/turnstile/"), "Verification frame");
+        check(!AppRoute.frame("https://challenges.cloudflare.com.invalid/"), "Lookalike frame");
         check("AlphaMoviesDirectAndroid/".equals(Distribution.AGENT), "Standalone WordPress view");
         for (String path : new String[]{"subscribe/", "redeem-code/", "?mkmas_payment=bank_transfer",
                 "wp-admin/admin-post.php?action=mkmas_redeem_code", "wp-json/mkvs/v1/checkout",

@@ -1,4 +1,4 @@
-# Alpha Movies 1.0.16 (17) distribution builds
+# Alpha Movies 1.0.17 (18) distribution builds
 
 App name: Alpha Movies  
 Package name: com.alphamovies.app  
@@ -8,6 +8,11 @@ The direct APK and direct AAB use the site's checkout, plans and bank transfer
 confirmation. Distribute these outside Google Play. The Play AAB is viewing-only
 and requires the Alpha Android WordPress companion. Keep shared page caches
 disabled for app requests. Neither edition initiates Google Play purchases.
+
+Both packages contain Google Play Billing 9.2.1 plus the Alpha Play client.
+PLAY_BILLING_ENABLED is false in this release. The factory returns no client,
+so the app makes no Play billing connections, prompts or restore requests.
+Changing the WordPress setting alone cannot enable the native client.
 
 ## GitHub Secrets to Add
 

@@ -11,13 +11,12 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.net.ConnectivityManager;
-import android.net.NetworkCapabilities;
-import android.net.NetworkInfo;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
@@ -27,6 +26,7 @@ import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
@@ -58,6 +58,8 @@ public class MainActivity extends Activity {
     private static final int SWIPE_MAX_OFF_AXIS_DP = 90;
 
     private WebView webView;
+    private AlphaWebViewClient navigation;
+    private AlphaPlayBilling playBilling;
     private LinearLayout splashLayout;
     private LinearLayout offlineLayout;
     private LinearLayout refreshIndicator;
@@ -93,17 +95,20 @@ public class MainActivity extends Activity {
         Button retryButton = findViewById(R.id.retryButton);
 
         setupWebView();
+        playBilling = AlphaPlayBilling.createIfEnabled(this, () -> loadUrl(AppConfig.WEBSITE_URL + "account/"));
         createNotificationChannel();
-        requestNotificationPermissionIfNeeded();
-        registerNativeToken();
-
-        retryButton.setOnClickListener(v -> loadHome());
+        retryButton.setOnClickListener(v -> {
+            if (webView == null) recreate();
+            else loadHome();
+        });
         String launchUrl = getLaunchUrl(getIntent());
         if (launchUrl != null) {
             loadUrl(launchUrl);
         } else {
             loadHome();
         }
+        // The site must not depend on permission prompts or Firebase responding.
+        webView.post(this::registerNativeToken);
     }
 
     @Override
@@ -162,7 +167,7 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setTextZoom(100);
-        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        settings.setCacheMode(Distribution.VIEWING_ONLY ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -177,7 +182,8 @@ public class MainActivity extends Activity {
             cookieManager.setAcceptThirdPartyCookies(webView, true);
         }
 
-        webView.setWebViewClient(new AlphaWebViewClient());
+        navigation = new AlphaWebViewClient();
+        webView.setWebViewClient(navigation);
         alphaWebChromeClient = new AlphaWebChromeClient();
         webView.setWebChromeClient(alphaWebChromeClient);
         // The direct edition can embed gateway frames. Never give those frames a Java interface.
@@ -265,10 +271,8 @@ public class MainActivity extends Activity {
     }
 
     private void loadUrl(String url) {
-        if (!isNetworkAvailable()) {
-            showOffline();
-            return;
-        }
+        if (webView == null) return;
+        navigation.expectPage();
         offlineLayout.setVisibility(View.GONE);
         if (!firstPageLoaded) {
             showSplash(0);
@@ -278,14 +282,10 @@ public class MainActivity extends Activity {
     }
 
     private void refreshCurrentPage() {
-        if (!isNetworkAvailable()) {
-            showOffline();
-            return;
-        }
-
+        if (webView == null) return;
+        navigation.expectPage();
         offlineLayout.setVisibility(View.GONE);
         showRefreshIndicator();
-        webView.clearCache(true);
         String currentUrl = webView.getUrl();
         if (!AppRoute.page(currentUrl)) {
             webView.loadUrl(AppConfig.WEBSITE_URL);
@@ -367,34 +367,29 @@ public class MainActivity extends Activity {
     }
 
     private void hideSplashWhenReady() {
-        if (firstPageLoaded) return;
+        if (firstPageLoaded) {
+            splashLayout.setVisibility(View.GONE);
+            return;
+        }
         firstPageLoaded = true;
         updateSplashProgress(100);
         splashLayout.animate()
                 .alpha(0f)
                 .setDuration(280)
-                .withEndAction(() -> splashLayout.setVisibility(View.GONE))
+                .withEndAction(() -> {
+                    splashLayout.setVisibility(View.GONE);
+                    if (!isFinishing() && !isDestroyed()) requestNotificationPermissionIfNeeded();
+                })
                 .start();
     }
 
-    private void showOffline() {
+    private void showOffline(int message) {
         hideRefreshIndicator();
+        splashLayout.animate().cancel();
         splashLayout.setVisibility(View.GONE);
+        ((TextView) findViewById(R.id.loadError)).setText(message);
         offlineLayout.setVisibility(View.VISIBLE);
-    }
-
-    private boolean isNetworkAvailable() {
-        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (cm == null) return false;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            android.net.Network network = cm.getActiveNetwork();
-            if (network == null) return false;
-            NetworkCapabilities capabilities = cm.getNetworkCapabilities(network);
-            return capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-        } else {
-            NetworkInfo networkInfo = cm.getActiveNetworkInfo();
-            return networkInfo != null && networkInfo.isConnected();
-        }
+        offlineLayout.bringToFront();
     }
 
     private class AlphaDownloadBridge {
@@ -453,6 +448,10 @@ public class MainActivity extends Activity {
 
     private boolean handleUrl(Uri uri) {
         String url = uri.toString();
+        if (playBilling != null && (AppConfig.WEBSITE_URL + "account/?alpha_play=plans").equals(url)) {
+            playBilling.open("plans");
+            return true;
+        }
         if (AppRoute.external(url)) {
             // Hosted checkout and wa.me are HTTPS handoffs. Only the destination
             // URL is passed to Android; never copy the signed-in session to it.
@@ -460,6 +459,7 @@ public class MainActivity extends Activity {
                 Intent open = new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE);
                 startActivity(open);
                 returningFromCheckout = AppRoute.gateway(url);
+                if (firstPageLoaded) navigation.cancel();
             } catch (ActivityNotFoundException | SecurityException e) {
                 Toast.makeText(this, "Install a browser to open this link.", Toast.LENGTH_LONG).show();
             }
@@ -595,7 +595,7 @@ public class MainActivity extends Activity {
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             String url = request.getUrl().toString();
             return request.isForMainFrame() ? handleUrl(request.getUrl())
-                    : !(AppRoute.page(url) || AppRoute.gateway(url));
+                    : !AppRoute.frame(url);
         }
 
         @Override
@@ -609,71 +609,143 @@ public class MainActivity extends Activity {
             return null; // Includes signed video range requests, posters and player assets.
         }
 
-        private int navigation;
+        private final Handler timer = new Handler(Looper.getMainLooper());
+        private int generation;
+        private boolean waiting, committed, probing, ready, failed;
+        private int timeoutMessage;
+        private final Runnable timeout = () -> {
+            if (waiting) fail(timeoutMessage);
+        };
+
+        void expectPage() {
+            cancel();
+            waiting = true;
+            failed = false;
+            ready = false;
+            committed = false;
+            timeoutMessage = R.string.load_timeout;
+            timer.postDelayed(timeout, 25000);
+        }
+
+        void cancel() {
+            ++generation;
+            probing = false;
+            waiting = false;
+            timer.removeCallbacksAndMessages(null);
+        }
+
+        private void fail(int message) {
+            if (failed || isDestroyed()) return;
+            cancel();
+            failed = true;
+            if (webView != null) webView.stopLoading();
+            showOffline(message);
+        }
 
         @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
-            super.onPageStarted(view, url, icon);
-            navigation++;
+            // Keep one deadline across redirects, but ignore callbacks from the previous document.
+            if (!waiting) expectPage();
+            generation++;
+            committed = probing = ready = false;
+            timeoutMessage = R.string.load_timeout;
             if (Distribution.VIEWING_ONLY) view.setVisibility(View.INVISIBLE);
         }
 
         @Override
-        public void onPageFinished(WebView view, String url) {
-            super.onPageFinished(view, url);
-            if (!url.equals(view.getUrl())) return;
-            int current = navigation;
-            if (!Distribution.VIEWING_ONLY) {
-                displayPage(view, url, AppRoute.page(url));
-                return;
-            }
-            // Never present the browser version on a cache hit or a plugin outage.
-            view.evaluateJavascript(
-                    "!!document.head.querySelector('meta[name=alpha-android][content=viewing-only-v1]')",
-                    ready -> {
-                        if (current != navigation || !url.equals(view.getUrl())) return;
-                        displayPage(view, url, "true".equals(ready));
-                    });
+        public void onPageCommitVisible(WebView view, String url) {
+            if (view != webView || failed || ready) return;
+            committed = true;
+            inspect(view);
         }
 
-        private void displayPage(WebView view, String url, boolean ready) {
-            if (!ready || !AppRoute.page(url)) {
-                showOffline();
-                return;
-            }
-            CookieManager.getInstance().flush();
-            injectDownloadClickInterceptor(view);
-            offlineLayout.setVisibility(View.GONE);
-            view.setVisibility(View.VISIBLE);
-            hideRefreshIndicator();
-            hideSplashWhenReady();
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            if (view != webView || failed || ready) return;
+            committed = true;
+            inspect(view);
+        }
+
+        // Don't wait for every poster or tracking request. Check the current document,
+        // since fragments and canonical redirects can change the callback URL.
+        void inspect(WebView view) {
+            if (view != webView || !waiting || probing || ready || failed
+                    || (!committed && firstPageLoaded) || !AppRoute.page(view.getUrl())) return;
+            final int ticket = generation;
+            probing = true;
+            String probe = "(function(){var b=document.body;"
+                    + "if(!b||!b.getClientRects().length)return 0;"
+                    + (Distribution.VIEWING_ONLY
+                        ? "if(!document.head.querySelector('meta[name=alpha-android][content=viewing-only-v1]'))return -1;"
+                        : "")
+                    + "return (b.innerText||'').trim().length || b.querySelector('video,iframe,img[src]') ? 1 : 0;})()";
+            view.evaluateJavascript(probe, result -> {
+                if (ticket != generation || view != webView || failed || !waiting) return;
+                if (!"1".equals(result) || !AppRoute.page(view.getUrl())) {
+                    timeoutMessage = "-1".equals(result) ? R.string.load_reader : R.string.load_empty;
+                    timer.postDelayed(() -> {
+                        if (ticket == generation) {
+                            probing = false;
+                            inspect(view);
+                        }
+                    }, 350);
+                    return;
+                }
+                view.postVisualStateCallback(ticket, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long id) {
+                        if (id != generation || view != webView || failed || !waiting) return;
+                        if (!AppRoute.page(view.getUrl())) {
+                            fail(R.string.load_server);
+                            return;
+                        }
+                        cancel();
+                        ready = true;
+                        view.setVisibility(View.VISIBLE);
+                        offlineLayout.setVisibility(View.GONE);
+                        hideRefreshIndicator();
+                        hideSplashWhenReady();
+                        injectDownloadClickInterceptor(view);
+                        CookieManager.getInstance().flush();
+                    }
+                });
+            });
         }
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-            super.onReceivedError(view, request, error);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request.isForMainFrame() && !isNetworkAvailable()) {
-                hideRefreshIndicator();
-                showOffline();
+            if (view == webView && request.isForMainFrame()) {
+                fail(error.getErrorCode() == ERROR_TIMEOUT ? R.string.load_timeout : R.string.offline_message);
             }
         }
 
-        @SuppressWarnings("deprecation")
         @Override
-        public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-            super.onReceivedError(view, errorCode, description, failingUrl);
-            if (!isNetworkAvailable()) {
-                hideRefreshIndicator();
-                showOffline();
-            }
+        public void onReceivedHttpError(WebView view, WebResourceRequest req, WebResourceResponse response) {
+            if (view != webView || !req.isForMainFrame()) return;
+            int status = response.getStatusCode();
+            // Leave interactive verification responses visible in the direct edition.
+            if (status >= 400 && status != 403 && status != 429 && status != 503) fail(R.string.load_server);
         }
 
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-            // Production-safe behavior: never bypass SSL errors.
             handler.cancel();
-            hideRefreshIndicator();
-            showOffline();
+            // A failed poster must not cover a valid home page.
+            if (view == webView && (view.getUrl() == null || view.getUrl().equals(error.getUrl()))) {
+                fail(R.string.load_secure);
+            }
+        }
+
+        @Override
+        @android.annotation.TargetApi(26)
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view != webView) return false;
+            cancel();
+            failed = true;
+            webView = null;
+            ((ViewGroup) view.getParent()).removeView(view);
+            view.destroy();
+            showOffline(R.string.load_render);
+            return true;
         }
     }
 
@@ -681,6 +753,7 @@ public class MainActivity extends Activity {
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
             super.onProgressChanged(view, newProgress);
+            if (newProgress >= 30) navigation.inspect(view);
             if (!firstPageLoaded && splashLayout.getVisibility() == View.VISIBLE) {
                 updateSplashProgress(newProgress);
             }
@@ -805,6 +878,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (playBilling != null) playBilling.resume();
         if (webView != null) {
             webView.onResume();
             if (returningFromCheckout) {
@@ -825,6 +899,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (navigation != null) navigation.cancel();
+        if (playBilling != null) playBilling.close();
         if (customView != null && alphaWebChromeClient != null) {
             alphaWebChromeClient.onHideCustomView();
         }

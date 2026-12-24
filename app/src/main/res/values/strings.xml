@@ -3,5 +3,11 @@
     <string name="splash_loading">Loading your movies...</string>
     <string name="offline_title">Unable to load Alpha Movies</string>
     <string name="offline_message">Check your connection and try again in a moment.</string>
+    <string name="load_timeout">The site is taking too long to respond. Check your connection and try again.</string>
+    <string name="load_empty">The site returned an empty page. Tap Retry to load the homepage again.</string>
+    <string name="load_server">The site is temporarily unavailable. Please try again shortly.</string>
+    <string name="load_secure">A secure connection could not be established. Check the date and time on your device.</string>
+    <string name="load_reader">The Android viewing page is unavailable. Please try again shortly.</string>
+    <string name="load_render">The web viewer stopped. Tap Retry to restart it.</string>
     <string name="retry">Retry</string>
 </resources>

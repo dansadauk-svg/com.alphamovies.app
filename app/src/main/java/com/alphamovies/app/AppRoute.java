@@ -84,6 +84,13 @@ final class AppRoute {
         return !Distribution.VIEWING_ONLY || !blocked(url);
     }
 
+    static boolean frame(String url) {
+        if (page(url) || gateway(url) || "about:blank".equals(url)) return true;
+        URI uri = parse(url);
+        return !Distribution.VIEWING_ONLY && uri != null
+                && "challenges.cloudflare.com".equalsIgnoreCase(uri.getHost());
+    }
+
     static boolean download(String url) {
         URI uri = parse(url);
         if (uri == null || blocked(url)) return false;
