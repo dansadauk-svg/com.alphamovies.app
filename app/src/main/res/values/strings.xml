@@ -10,4 +10,6 @@
     <string name="load_reader">The Android viewing page is unavailable. Please try again shortly.</string>
     <string name="load_render">The web viewer stopped. Tap Retry to restart it.</string>
     <string name="retry">Retry</string>
+    <string name="load_dns">Alpha Movies’ address could not be found. Check your DNS or network and try again.</string>
+    <string name="load_connection">The web viewer could not connect to Alpha Movies. Retry, or open the website in your browser.</string>
 </resources>

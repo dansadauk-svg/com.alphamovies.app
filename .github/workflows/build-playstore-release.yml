@@ -57,12 +57,49 @@ jobs:
           keytool -printcert -jarfile "$aab" >> release-verification.txt
           sha256sum "$apk" "$aab" >> release-verification.txt
 
+      - name: Check the signed app once on Android
+        timeout-minutes: 7
+        run: |
+          set -eu
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager --install emulator "$image" > "$RUNNER_TEMP/android-setup.log" 2>&1
+          if [ ! -w /dev/kvm ]; then sudo setfacl -m u:runner:rw /dev/kvm; fi
+          echo no | avdmanager create avd -n alpha-load-check -k "$image" -d pixel_5 > /dev/null
+          "$ANDROID_HOME/emulator/emulator" -avd alpha-load-check -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 120 adb wait-for-device
+          timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install -g app/build/outputs/apk/direct/release/app-direct-release.apk
+          adb shell logcat -c
+          adb shell am start -W -n com.alphamovies.app/.MainActivity
+          sleep 15
+          adb shell logcat -d -s AlphaMoviesMain:E chromium:E AndroidRuntime:E > startup-result.txt
+          adb shell uiautomator dump /sdcard/alpha-startup.xml > /dev/null
+          adb shell cat /sdcard/alpha-startup.xml > startup-screen.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          nodes = list(ET.parse('startup-screen.xml').getroot().iter('node'))
+          labels = ' '.join(n.get('text','')+' '+n.get('content-desc','') for n in nodes)
+          home = sum(x in labels.lower() for x in ['latest movies','featured on alpha movies','free movies','watch now','browse movies'])
+          result = 'Homepage loaded' if home >= 2 else 'Startup needs investigation'
+          with open('startup-result.txt','a') as f:
+              f.write('\n'+result+'\n'+labels[:5000]+'\n')
+          print(result)
+          if home < 2:
+              print(labels[:1800])
+          PY
+
       - name: Upload signed APK and AAB
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: alpha-movies-signed-build19
+          name: alpha-movies-signed-build20
+          if-no-files-found: error
           path: |
             app/build/outputs/apk/direct/release/app-direct-release.apk
             app/build/outputs/bundle/directRelease/app-direct-release.aab
             release-verification.txt
-          if-no-files-found: error
+            startup-result.txt

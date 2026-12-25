@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean firstPageLoaded = false;
     private boolean returningFromCheckout;
+    private String loadProblem;
     private long lastBackPressedTime = 0;
     private float gestureStartX = 0f;
     private float gestureStartY = 0f;
@@ -100,7 +101,21 @@ public class MainActivity extends Activity {
         createNotificationChannel();
         retryButton.setOnClickListener(v -> {
             if (webView == null) recreate();
-            else loadHome();
+            else {
+                navigation.cancel();
+                webView.stopLoading();
+                webView.clearCache(true);
+                loadHome();
+            }
+        });
+        Button browserButton = findViewById(R.id.openBrowserButton);
+        browserButton.setVisibility(Distribution.VIEWING_ONLY ? View.GONE : View.VISIBLE);
+        browserButton.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AppConfig.WEBSITE_URL)).addCategory(Intent.CATEGORY_BROWSABLE));
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                Toast.makeText(this, "No browser is available on this device.", Toast.LENGTH_LONG).show();
+            }
         });
         String launchUrl = getLaunchUrl(getIntent());
         if (launchUrl != null) {
@@ -177,6 +192,10 @@ public class MainActivity extends Activity {
 
         String userAgent = settings.getUserAgentString();
         settings.setUserAgentString(userAgent + " " + Distribution.AGENT + BuildConfig.VERSION_NAME);
+        if (getSharedPreferences("alpha_web_runtime", MODE_PRIVATE).getInt("installed", 0) != BuildConfig.VERSION_CODE) {
+            webView.clearCache(true);
+            getSharedPreferences("alpha_web_runtime", MODE_PRIVATE).edit().putInt("installed", BuildConfig.VERSION_CODE).apply();
+        }
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -389,7 +408,9 @@ public class MainActivity extends Activity {
         hideRefreshIndicator();
         splashLayout.animate().cancel();
         splashLayout.setVisibility(View.GONE);
-        ((TextView) findViewById(R.id.loadError)).setText(message);
+        TextView messageView = findViewById(R.id.loadError);
+        messageView.setText(message);
+        if (loadProblem != null) messageView.append("\n\n" + loadProblem);
         offlineLayout.setVisibility(View.VISIBLE);
         offlineLayout.bringToFront();
     }
@@ -612,7 +633,7 @@ public class MainActivity extends Activity {
 
         private final Handler timer = new Handler(Looper.getMainLooper());
         private int generation;
-        private boolean waiting, committed, probing, ready, failed;
+        private boolean waiting, committed, probing, ready, failed, errorPending;
         private int timeoutMessage;
         private final Runnable timeout = () -> {
             if (waiting) fail(timeoutMessage);
@@ -623,6 +644,8 @@ public class MainActivity extends Activity {
             waiting = true;
             failed = false;
             ready = false;
+            errorPending = false;
+            loadProblem = null;
             committed = false;
             timeoutMessage = R.string.load_timeout;
             timer.postDelayed(timeout, 25000);
@@ -648,7 +671,8 @@ public class MainActivity extends Activity {
             // Keep one deadline across redirects, but ignore callbacks from the previous document.
             if (!waiting) expectPage();
             generation++;
-            committed = probing = ready = false;
+            committed = probing = ready = errorPending = false;
+            loadProblem = null;
             timeoutMessage = R.string.load_timeout;
             if (Distribution.VIEWING_ONLY) view.setVisibility(View.INVISIBLE);
         }
@@ -670,7 +694,7 @@ public class MainActivity extends Activity {
         }
 
         private void displayDirectPage(WebView view) {
-            if (view != webView || failed || !AppRoute.page(view.getUrl())) return;
+            if (view != webView || failed || errorPending || !AppRoute.page(view.getUrl())) return;
             cancel();
             ready = true;
             view.setVisibility(View.VISIBLE);
@@ -729,9 +753,27 @@ public class MainActivity extends Activity {
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-            if (view == webView && request.isForMainFrame()) {
-                fail(error.getErrorCode() == ERROR_TIMEOUT ? R.string.load_timeout : R.string.offline_message);
+            if (view != webView || !request.isForMainFrame()) return;
+            String current = view.getUrl();
+            String attempted = request.getUrl().toString();
+            String detail = String.valueOf(error.getDescription()).replaceAll("[\\r\\n]+", " ");
+            if (detail.length() > 140) detail = detail.substring(0, 140);
+            if (detail.contains("ERR_ABORTED") || ready || !waiting || (current != null && !current.equals(attempted))) {
+                Log.d(TAG, "Ignored superseded page callback: " + error.getErrorCode());
+                return;
             }
+            final int ticket = generation;
+            final int code = error.getErrorCode();
+            final String cause = "Error " + code + ": " + detail;
+            Log.e(TAG, "Page load failed: " + cause);
+            errorPending = true;
+            loadProblem = cause;
+            timer.postDelayed(() -> {
+                if (ticket != generation || view != webView || ready || !waiting) return;
+                fail(code == ERROR_TIMEOUT ? R.string.load_timeout
+                        : code == ERROR_FAILED_SSL_HANDSHAKE ? R.string.load_secure
+                        : code == ERROR_HOST_LOOKUP ? R.string.load_dns : R.string.load_connection);
+            }, 750);
         }
 
         @Override
