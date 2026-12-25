@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private AlphaWebViewClient navigation;
     private AlphaPlayBilling playBilling;
+    private final java.util.List<CheckoutWindow> checkoutWindows = new java.util.ArrayList<>();
     private LinearLayout splashLayout;
     private LinearLayout offlineLayout;
     private LinearLayout refreshIndicator;
@@ -168,7 +169,8 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setTextZoom(100);
         settings.setCacheMode(Distribution.VIEWING_ONLY ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(!Distribution.VIEWING_ONLY);
+        settings.setSupportMultipleWindows(!Distribution.VIEWING_ONLY);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
@@ -453,12 +455,11 @@ public class MainActivity extends Activity {
             return true;
         }
         if (AppRoute.external(url)) {
-            // Hosted checkout and wa.me are HTTPS handoffs. Only the destination
-            // URL is passed to Android; never copy the signed-in session to it.
+            // Messaging apps receive only the destination URL, never Alpha session cookies.
             try {
                 Intent open = new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE);
                 startActivity(open);
-                returningFromCheckout = AppRoute.gateway(url);
+                returningFromCheckout = false;
                 if (firstPageLoaded) navigation.cancel();
             } catch (ActivityNotFoundException | SecurityException e) {
                 Toast.makeText(this, "Install a browser to open this link.", Toast.LENGTH_LONG).show();
@@ -656,6 +657,7 @@ public class MainActivity extends Activity {
         public void onPageCommitVisible(WebView view, String url) {
             if (view != webView || failed || ready) return;
             committed = true;
+            if (!Distribution.VIEWING_ONLY) { displayDirectPage(view); return; }
             inspect(view);
         }
 
@@ -663,12 +665,26 @@ public class MainActivity extends Activity {
         public void onPageFinished(WebView view, String url) {
             if (view != webView || failed || ready) return;
             committed = true;
+            if (!Distribution.VIEWING_ONLY) { displayDirectPage(view); return; }
             inspect(view);
+        }
+
+        private void displayDirectPage(WebView view) {
+            if (view != webView || failed || !AppRoute.page(view.getUrl())) return;
+            cancel();
+            ready = true;
+            view.setVisibility(View.VISIBLE);
+            offlineLayout.setVisibility(View.GONE);
+            hideRefreshIndicator();
+            hideSplashWhenReady();
+            injectDownloadClickInterceptor(view);
+            CookieManager.getInstance().flush();
         }
 
         // Don't wait for every poster or tracking request. Check the current document,
         // since fragments and canonical redirects can change the callback URL.
         void inspect(WebView view) {
+            if (!Distribution.VIEWING_ONLY) return;
             if (view != webView || !waiting || probing || ready || failed
                     || (!committed && firstPageLoaded) || !AppRoute.page(view.getUrl())) return;
             final int ticket = generation;
@@ -750,6 +766,16 @@ public class MainActivity extends Activity {
     }
 
     private class AlphaWebChromeClient extends WebChromeClient {
+        @Override
+        public boolean onCreateWindow(WebView opener, boolean isDialog, boolean isUserGesture, android.os.Message result) {
+            if (Distribution.VIEWING_ONLY || !(result.obj instanceof WebView.WebViewTransport)) return false;
+            CheckoutWindow window = new CheckoutWindow(MainActivity.this, opener.getSettings().getUserAgentString());
+            checkoutWindows.add(window);
+            window.open(result);
+            return true;
+        }
+
+
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
             super.onProgressChanged(view, newProgress);
@@ -899,6 +925,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        for (CheckoutWindow window : checkoutWindows) window.dismiss();
+        checkoutWindows.clear();
         if (navigation != null) navigation.cancel();
         if (playBilling != null) playBilling.close();
         if (customView != null && alphaWebChromeClient != null) {

@@ -4,7 +4,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.util.regex.Pattern;
 
-/** Navigation is restricted to Alpha; signed video files are resources, never pages. */
+/** Separate standalone web checkout from the protected Play viewing routes. */
 final class AppRoute {
     private static final String SITE = URI.create(AppConfig.WEBSITE_URL).getHost();
     private static final Pattern PURCHASE = Pattern.compile(
@@ -56,7 +56,8 @@ final class AppRoute {
     }
 
     static boolean page(String url) {
-        return site(url) && (!Distribution.VIEWING_ONLY || !blocked(url));
+        return Distribution.VIEWING_ONLY ? site(url) && !blocked(url)
+                : parse(url) != null && !external(url);
     }
 
     // Notifications and outside intents cannot start a payment or a callback.
@@ -74,9 +75,20 @@ final class AppRoute {
                 || host.equals("paystack.co") || host.endsWith(".paystack.co");
     }
 
-    // Never load another site's checkout as the Alpha WebView's top-level document.
+    // Payment providers stay inside WebView with the same cookie session.
+    // Messaging links are handed to Android so the customer can attach a receipt.
     static boolean external(String url) {
-        return !Distribution.VIEWING_ONLY && parse(url) != null && !site(url) && !download(url);
+        if (Distribution.VIEWING_ONLY || url == null) return false;
+        URI uri = parse(url);
+        if (uri == null) {
+            try {
+                uri = new URI(url);
+                return "whatsapp".equalsIgnoreCase(uri.getScheme()) && "send".equalsIgnoreCase(uri.getHost());
+            } catch (Exception ignored) { return false; }
+        }
+        String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+        return host.equals("wa.me") || host.equals("whatsapp.com") || host.endsWith(".whatsapp.com")
+                || host.equals("t.me");
     }
 
     static boolean allowRequest(String url, boolean mainFrame) {

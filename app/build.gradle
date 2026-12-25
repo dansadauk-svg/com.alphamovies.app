@@ -15,8 +15,8 @@ android {
         applicationId 'com.alphamovies.app'
         minSdk 24
         targetSdk 36
-        versionCode 18
-        versionName '1.0.17'
+        versionCode 19
+        versionName '1.0.18'
         // A WordPress switch cannot start Google Play purchases in this release.
         buildConfigField 'boolean', 'PLAY_BILLING_ENABLED', 'false'
     }
